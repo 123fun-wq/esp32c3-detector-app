@@ -232,7 +232,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/release/app-release.apk
 
   # ================= 电脑 Windows 打包任务 =================
   build-windows:
@@ -248,14 +248,14 @@ jobs:
       - name: Generate Project
         run: flutter create . --platforms=windows --project-name esp32c3_detector_app
       
-      # 【关键修复】加上了 shell: bash，解决 PowerShell 报错
-      - name: Write Code Files
-        shell: bash
+      # 【终极修复】使用 Python 写文件，无视 Windows 和 Linux 的语法差异！
+      - name: Write Code Files via Python
+        shell: python
         run: |
-          mkdir -p lib/models lib/services lib/providers lib/screens
+          import os
           
-          cat << 'EOF' > pubspec.yaml
-          name: esp32c3_detector_app
+          files = {
+            "pubspec.yaml": """name: esp32c3_detector_app
           description: ESP32-C3 APP
           publish_to: 'none'
           version: 1.0.0+1
@@ -278,70 +278,150 @@ jobs:
             intl: ^0.19.0
             permission_handler: ^11.3.1
           flutter:
-            uses-material-design: true
-          EOF
-
-          cat << 'EOF' > lib/main.dart
-          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import 'app.dart'; import 'providers/app_state.dart';
-          void main() async { WidgetsFlutterBinding.ensureInitialized(); final appState = AppState(); await appState.init(); runApp(ChangeNotifierProvider.value(value: appState, child: const Esp32DetectorApp())); }
-          EOF
-
-          cat << 'EOF' > lib/app.dart
-          import 'package:flutter/material.dart'; import 'screens/home_screen.dart';
-          class Esp32DetectorApp extends StatelessWidget { const Esp32DetectorApp({super.key}); @override Widget build(BuildContext context) { return MaterialApp(title: 'ESP32-C3', theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true), home: const HomeScreen()); } }
-          EOF
-
-          cat << 'EOF' > lib/models/record.dart
-          class Record { final DateTime ts; final int ch; final double v; final String u; final String st; Record({required this.ts, required this.ch, required this.v, required this.u, required this.st}); factory Record.fromJson(Map<String, dynamic> j) => Record(ts: DateTime.fromMillisecondsSinceEpoch(((j['ts'] as num?)?.toInt() ?? 0) * 1000), ch: (j['ch'] as num?)?.toInt() ?? 0, v: (j['v'] as num?)?.toDouble() ?? 0, u: j['u'] as String? ?? '', st: j['st'] as String? ?? 'OK'); Map<String, dynamic> toDbMap() => {'ts': ts.millisecondsSinceEpoch, 'ch': ch, 'v': v, 'u': u, 'st': st}; factory Record.fromDbMap(Map<String, dynamic> m) => Record(ts: DateTime.fromMillisecondsSinceEpoch(m['ts'] as int), ch: m['ch'] as int, v: (m['v'] as num).toDouble(), u: m['u'] as String, st: m['st'] as String); }
-          EOF
-
-          cat << 'EOF' > lib/models/device_command.dart
-          class DeviceCommand { final String cmd; final int? ch; final int? val; const DeviceCommand({required this.cmd, this.ch, this.val}); Map<String, dynamic> toJson() => {'cmd': cmd, if (ch != null) 'ch': ch, if (val != null) 'val': val}; factory DeviceCommand.relay(int ch, bool on) => DeviceCommand(cmd: 'relay', ch: ch, val: on ? 1 : 0); }
-          EOF
-
-          cat << 'EOF' > lib/models/connection_state.dart
-          enum AppConnectionState { idle, scanning, connecting, connected, disconnected, error }
-          EOF
-
-          cat << 'EOF' > lib/services/permission_service.dart
-          import 'dart:io'; import 'package:permission_handler/permission_handler.dart';
-          class PermissionService { static Future<bool> requestBlePermissions() async { if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) return true; if (!Platform.isAndroid) return true; final s = await [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse].request(); return (s[Permission.bluetoothScan]?.isGranted ?? false) || (s[Permission.bluetoothConnect]?.isGranted ?? false); } }
-          EOF
-
-          cat << 'EOF' > lib/services/ble_service.dart
-          import 'dart:async'; import 'dart:convert'; import 'package:flutter_blue_plus/flutter_blue_plus.dart'; import '../models/record.dart';
-          class BleService { final _recCtrl = StreamController<Record>.broadcast(); Stream<Record> get records => _recCtrl.stream; Future<void> scanAndConnect() async { await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8)); final res = await FlutterBluePlus.scanResults.firstWhere((l) => l.isNotEmpty); final dev = res.first.device; await dev.connect(); final svcs = await dev.discoverServices(); final svc = svcs.firstWhere((s) => s.uuid.toString().contains('4fafc201')); final ch = svc.characteristics.firstWhere((c) => c.uuid.toString().contains('beb5483e')); await ch.setNotifyValue(true); ch.onValueReceived.listen((data) { try { _recCtrl.add(Record.fromJson(jsonDecode(utf8.decode(data)))); } catch (_) {} }); } }
-          EOF
-
-          cat << 'EOF' > lib/services/db_service.dart
-          import 'dart:io'; import 'package:sqflite/sqflite.dart'; import 'package:sqflite_common_ffi/sqflite_ffi.dart'; import 'package:path/path.dart'; import '../models/record.dart';
-          class DbService { static Database? _db; static Future<Database> get db async { if (_db != null) return _db!; if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) { sqfliteFfiInit(); databaseFactory = databaseFactoryFfi; } _db = await openDatabase(join(await getDatabasesPath(), 'r.db'), version: 1, onCreate: (d, v) => d.execute('CREATE TABLE records(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ch INTEGER, v REAL, u TEXT, st TEXT)')); return _db!; } static Future<void> insert(Record r) async => (await db).insert('records', r.toDbMap()); static Future<List<Record>> queryAll() async => (await (await db).query('records', orderBy: 'ts DESC')).map(Record.fromDbMap).toList(); static Future<int> count() async => Sqflite.firstIntValue(await (await db).rawQuery('SELECT COUNT(*) FROM records')) ?? 0; static Future<void> clear() async => (await db).delete('records'); }
-          EOF
-
-          cat << 'EOF' > lib/services/export_service.dart
-          import 'package:pdf/pdf.dart'; import 'package:pdf/widgets.dart' as pw; import 'package:printing/printing.dart'; import '../models/record.dart';
-          class ExportService { static Future<void> print(List<Record> records) async { final doc = pw.Document(); doc.addPage(pw.MultiPage(pageFormat: PdfPageFormat.a4, build: (ctx) => [pw.Header(text: '检测记录'), pw.TableHelper.fromTextArray(headers: ['时间', '数值', '单位'], data: records.map((r) => [r.ts.toString(), r.v.toString(), r.u]).toList())])); await Printing.layoutPdf(onLayout: (format) async => doc.save()); } }
-          EOF
-
-          cat << 'EOF' > lib/providers/app_state.dart
-          import 'dart:async'; import 'package:flutter/foundation.dart'; import '../models/record.dart'; import '../models/connection_state.dart'; import '../services/ble_service.dart'; import '../services/db_service.dart';
-          class AppState extends ChangeNotifier { final _ble = BleService(); AppConnectionState state = AppConnectionState.idle; List<Record> records = []; int total = 0; Future<void> init() async { _ble.records.listen((r) async { await DbService.insert(r); records.insert(0, r); total++; notifyListeners(); }); records = await DbService.queryAll(); total = await DbService.count(); notifyListeners(); } Future<void> connect() async { state = AppConnectionState.connecting; notifyListeners(); try { await _ble.scanAndConnect(); state = AppConnectionState.connected; } catch (_) { state = AppConnectionState.error; } notifyListeners(); } }
-          EOF
-
-          cat << 'EOF' > lib/screens/home_screen.dart
-          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import 'records_screen.dart'; import 'control_screen.dart';
-          class HomeScreen extends StatefulWidget { const HomeScreen({super.key}); @override State<HomeScreen> createState() => _HomeScreenState(); } class _HomeScreenState extends State<HomeScreen> { int i = 0; @override Widget build(BuildContext context) { return Scaffold(appBar: AppBar(title: const Text('ESP32-C3')), body: IndexedStack(index: i, children: const [RecordsScreen(), ControlScreen()]), bottomNavigationBar: NavigationBar(selectedIndex: i, onDestinationSelected: (v) => setState(() => i = v), destinations: const [NavigationDestination(icon: Icon(Icons.list), label: '记录'), NavigationDestination(icon: Icon(Icons.tune), label: '控制')])); } }
-          EOF
-
-          cat << 'EOF' > lib/screens/records_screen.dart
-          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import '../services/export_service.dart';
-          class RecordsScreen extends StatelessWidget { const RecordsScreen({super.key}); @override Widget build(BuildContext context) { final s = context.watch<AppState>(); return Column(children: [Expanded(child: ListView.builder(itemCount: s.records.length, itemBuilder: (c, i) => ListTile(title: Text('${s.records[i].v} ${s.records[i].u}'), subtitle: Text(s.records[i].ts.toString())))), ElevatedButton(onPressed: () => ExportService.print(s.records), child: const Text('打印/PDF'))]); } }
-          EOF
-
-          cat << 'EOF' > lib/screens/control_screen.dart
-          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart';
-          class ControlScreen extends StatelessWidget { const ControlScreen({super.key}); @override Widget build(BuildContext context) { final s = context.watch<AppState>(); return Center(child: ElevatedButton(onPressed: s.connect, child: Text('连接设备: ${s.state.name}'))); } }
-          EOF
+            uses-material-design: true""",
+            "lib/main.dart": """import 'package:flutter/material.dart';
+          import 'package:provider/provider.dart';
+          import 'app.dart';
+          import 'providers/app_state.dart';
+          void main() async {
+            WidgetsFlutterBinding.ensureInitialized();
+            final appState = AppState();
+            await appState.init();
+            runApp(ChangeNotifierProvider.value(value: appState, child: const Esp32DetectorApp()));
+          }""",
+            "lib/app.dart": """import 'package:flutter/material.dart';
+          import 'screens/home_screen.dart';
+          class Esp32DetectorApp extends StatelessWidget {
+            const Esp32DetectorApp({super.key});
+            @override
+            Widget build(BuildContext context) {
+              return MaterialApp(title: 'ESP32-C3', theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true), home: const HomeScreen());
+            }
+          }""",
+            "lib/models/record.dart": """class Record {
+            final DateTime ts; final int ch; final double v; final String u; final String st;
+            Record({required this.ts, required this.ch, required this.v, required this.u, required this.st});
+            factory Record.fromJson(Map<String, dynamic> j) => Record(ts: DateTime.fromMillisecondsSinceEpoch(((j['ts'] as num?)?.toInt() ?? 0) * 1000), ch: (j['ch'] as num?)?.toInt() ?? 0, v: (j['v'] as num?)?.toDouble() ?? 0, u: j['u'] as String? ?? '', st: j['st'] as String? ?? 'OK');
+            Map<String, dynamic> toDbMap() => {'ts': ts.millisecondsSinceEpoch, 'ch': ch, 'v': v, 'u': u, 'st': st};
+            factory Record.fromDbMap(Map<String, dynamic> m) => Record(ts: DateTime.fromMillisecondsSinceEpoch(m['ts'] as int), ch: m['ch'] as int, v: (m['v'] as num).toDouble(), u: m['u'] as String, st: m['st'] as String);
+          }""",
+            "lib/models/device_command.dart": """class DeviceCommand {
+            final String cmd; final int? ch; final int? val;
+            const DeviceCommand({required this.cmd, this.ch, this.val});
+            Map<String, dynamic> toJson() => {'cmd': cmd, if (ch != null) 'ch': ch, if (val != null) 'val': val};
+            factory DeviceCommand.relay(int ch, bool on) => DeviceCommand(cmd: 'relay', ch: ch, val: on ? 1 : 0);
+          }""",
+            "lib/models/connection_state.dart": """enum AppConnectionState { idle, scanning, connecting, connected, disconnected, error }""",
+            "lib/services/permission_service.dart": """import 'dart:io';
+          import 'package:permission_handler/permission_handler.dart';
+          class PermissionService {
+            static Future<bool> requestBlePermissions() async {
+              if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) return true;
+              if (!Platform.isAndroid) return true;
+              final s = await [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse].request();
+              return (s[Permission.bluetoothScan]?.isGranted ?? false) || (s[Permission.bluetoothConnect]?.isGranted ?? false);
+            }
+          }""",
+            "lib/services/ble_service.dart": """import 'dart:async'; import 'dart:convert';
+          import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+          import '../models/record.dart';
+          class BleService {
+            final _recCtrl = StreamController<Record>.broadcast();
+            Stream<Record> get records => _recCtrl.stream;
+            Future<void> scanAndConnect() async {
+              await FlutterBluePlus.startScan(timeout: const Duration(seconds: 8));
+              final res = await FlutterBluePlus.scanResults.firstWhere((l) => l.isNotEmpty);
+              final dev = res.first.device;
+              await dev.connect();
+              final svcs = await dev.discoverServices();
+              final svc = svcs.firstWhere((s) => s.uuid.toString().contains('4fafc201'));
+              final ch = svc.characteristics.firstWhere((c) => c.uuid.toString().contains('beb5483e'));
+              await ch.setNotifyValue(true);
+              ch.onValueReceived.listen((data) {
+                try { _recCtrl.add(Record.fromJson(jsonDecode(utf8.decode(data)))); } catch (_) {}
+              });
+            }
+          }""",
+            "lib/services/db_service.dart": """import 'dart:io';
+          import 'package:sqflite/sqflite.dart';
+          import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+          import 'package:path/path.dart';
+          import '../models/record.dart';
+          class DbService {
+            static Database? _db;
+            static Future<Database> get db async {
+              if (_db != null) return _db!;
+              if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+                sqfliteFfiInit();
+                databaseFactory = databaseFactoryFfi;
+              }
+              _db = await openDatabase(join(await getDatabasesPath(), 'r.db'), version: 1, onCreate: (d, v) => d.execute('CREATE TABLE records(id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER, ch INTEGER, v REAL, u TEXT, st TEXT)'));
+              return _db!;
+            }
+            static Future<void> insert(Record r) async => (await db).insert('records', r.toDbMap());
+            static Future<List<Record>> queryAll() async => (await (await db).query('records', orderBy: 'ts DESC')).map(Record.fromDbMap).toList();
+            static Future<int> count() async => Sqflite.firstIntValue(await (await db).rawQuery('SELECT COUNT(*) FROM records')) ?? 0;
+            static Future<void> clear() async => (await db).delete('records');
+          }""",
+            "lib/services/export_service.dart": """import 'package:pdf/pdf.dart'; import 'package:pdf/widgets.dart' as pw; import 'package:printing/printing.dart'; import '../models/record.dart';
+          class ExportService {
+            static Future<void> print(List<Record> records) async {
+              final doc = pw.Document();
+              doc.addPage(pw.MultiPage(pageFormat: PdfPageFormat.a4, build: (ctx) => [pw.Header(text: '检测记录'), pw.TableHelper.fromTextArray(headers: ['时间', '数值', '单位'], data: records.map((r) => [r.ts.toString(), r.v.toString(), r.u]).toList())]));
+              await Printing.layoutPdf(onLayout: (format) async => doc.save());
+            }
+          }""",
+            "lib/providers/app_state.dart": """import 'dart:async'; import 'package:flutter/foundation.dart'; import '../models/record.dart'; import '../models/connection_state.dart'; import '../services/ble_service.dart'; import '../services/db_service.dart';
+          class AppState extends ChangeNotifier {
+            final _ble = BleService();
+            AppConnectionState state = AppConnectionState.idle;
+            List<Record> records = []; int total = 0;
+            Future<void> init() async {
+              _ble.records.listen((r) async { await DbService.insert(r); records.insert(0, r); total++; notifyListeners(); });
+              records = await DbService.queryAll(); total = await DbService.count(); notifyListeners();
+            }
+            Future<void> connect() async {
+              state = AppConnectionState.connecting; notifyListeners();
+              try { await _ble.scanAndConnect(); state = AppConnectionState.connected; } catch (_) { state = AppConnectionState.error; }
+              notifyListeners();
+            }
+          }""",
+            "lib/screens/home_screen.dart": """import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import 'records_screen.dart'; import 'control_screen.dart';
+          class HomeScreen extends StatefulWidget { const HomeScreen({super.key}); @override State<HomeScreen> createState() => _HomeScreenState(); }
+          class _HomeScreenState extends State<HomeScreen> {
+            int i = 0;
+            @override Widget build(BuildContext context) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('ESP32-C3')),
+                body: IndexedStack(index: i, children: const [RecordsScreen(), ControlScreen()]),
+                bottomNavigationBar: NavigationBar(selectedIndex: i, onDestinationSelected: (v) => setState(() => i = v), destinations: const [NavigationDestination(icon: Icon(Icons.list), label: '记录'), NavigationDestination(icon: Icon(Icons.tune), label: '控制')]),
+              );
+            }
+          }""",
+            "lib/screens/records_screen.dart": """import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import '../services/export_service.dart';
+          class RecordsScreen extends StatelessWidget {
+            const RecordsScreen({super.key});
+            @override Widget build(BuildContext context) {
+              final s = context.watch<AppState>();
+              return Column(children: [
+                Expanded(child: ListView.builder(itemCount: s.records.length, itemBuilder: (c, i) => ListTile(title: Text('${s.records[i].v} ${s.records[i].u}'), subtitle: Text(s.records[i].ts.toString())))),
+                ElevatedButton(onPressed: () => ExportService.print(s.records), child: const Text('打印/PDF'))
+              ]);
+            }
+          }""",
+            "lib/screens/control_screen.dart": """import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart';
+          class ControlScreen extends StatelessWidget {
+            const ControlScreen({super.key});
+            @override Widget build(BuildContext context) {
+              final s = context.watch<AppState>();
+              return Center(child: ElevatedButton(onPressed: s.connect, child: Text('连接设备: ${s.state.name}')));
+            }
+          }"""
+          }
+          for path, content in files.items():
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(content)
 
       - name: Install dependencies
         run: flutter pub get
