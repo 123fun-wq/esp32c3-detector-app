@@ -232,23 +232,29 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-apk
-          path: build/app/outputs/flutter-apk/release/app-release.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
 
   # ================= 电脑 Windows 打包任务 =================
   build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      
+      # 【修复 unzip 报错】安装解压工具
+      - name: Install unzip on Windows
+        run: choco install unzip -y
+        shell: pwsh
+
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           architecture: x64
+
       - name: Enable Windows Desktop
         run: flutter config --enable-windows-desktop
       - name: Generate Project
         run: flutter create . --platforms=windows --project-name esp32c3_detector_app
       
-      # 【终极修复】使用 Windows 原生 PowerShell 的 Here-String 写文件！
       - name: Write Code Files via PowerShell
         shell: pwsh
         run: |
