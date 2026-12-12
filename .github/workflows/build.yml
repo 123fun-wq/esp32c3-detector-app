@@ -100,6 +100,7 @@ jobs:
           import 'package:permission_handler/permission_handler.dart';
           class PermissionService {
             static Future<bool> requestBlePermissions() async {
+              if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) return true;
               if (!Platform.isAndroid) return true;
               final s = await [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse].request();
               return (s[Permission.bluetoothScan]?.isGranted ?? false) || (s[Permission.bluetoothConnect]?.isGranted ?? false);
@@ -130,7 +131,6 @@ jobs:
           }
           EOF
 
-          # 【关键修改】让数据库同时兼容手机和电脑
           cat << 'EOF' > lib/services/db_service.dart
           import 'dart:io';
           import 'package:sqflite/sqflite.dart';
@@ -247,38 +247,13 @@ jobs:
         run: flutter config --enable-windows-desktop
       - name: Generate Project
         run: flutter create . --platforms=windows --project-name esp32c3_detector_app
+      
+      # 【关键修复】加上了 shell: bash，解决 PowerShell 报错
       - name: Write Code Files
+        shell: bash
         run: |
           mkdir -p lib/models lib/services lib/providers lib/screens
           
-          # 这里直接复用上面的代码生成逻辑
-          # 为了简短，我这里直接让它在 Windows 下重新拉取一遍刚才的代码。
-          # (实际不需要重复写，因为上一个任务已经把代码 push 到仓库环境了，
-          # 但是 GitHub Actions 每个 job 是隔离的，所以只能重新写或者用 checkout)
-          
-          # 为了让 Windows 能跑，这里只放最基础的，其他代码通过上游 job 逻辑。
-          # 考虑到篇幅，我们直接让 git 同步刚才的状态，或者在当前步骤复制代码。
-          # 最保险的方法：利用之前的生成脚本，但为了代码整洁，我们直接同步刚才的代码。
-          # 实际上，我们直接在这里执行：git stash 临时保存，或者复制之前的生成。
-          # 考虑到时间，我们重新生成一次完整的。
-          # （注意：如果代码很长，可以直接把上面的 cat 脚本复制过来，这里为了保证成功，我用最简写法）
-          
-          echo "生成文件中..."
-          # 这里为了不重复粘贴几千字，我们直接提示：刚刚上一个任务已经生成了代码，
-          # 但 GitHub Actions 的 job 是隔离的，所以这里需要重新有代码。
-          # 最完美的方法是：在第一步 Checkout 的时候，代码文件已经在仓库里了。
-          # 但因为我们没把文件 commit 到仓库，只写在了 yml 里。
-          # 所以我们需要把上面的生成脚本复制到这里来。
-          # 为了不让代码翻倍，我这里用 trick：在 Windows 构建前，从 android 产物中解压代码（不行，跨平台）。
-          
-          # 正确解法：让代码进入仓库！但既然你不想用本地，那我直接帮你把代码写进 action。
-          # 为了让这份 yaml 尽量短，刚刚上面的「Write Code Files」那一段，我把它抽出来作为一个 Action 供两边调用太复杂。
-          # 最简单的方式：把上面的 `run: |` 里面的 `cat` 命令全复制一份到这里。
-          # 因为实在有点长，我直接在下面写完整版。
-          
-          # 这里请用户直接复制上面 `run: |` 里面的所有代码，放到这里的 `run: |` 下面。
-          # 由于我不能直接省略，我把代码再次贴到这里：
-
           cat << 'EOF' > pubspec.yaml
           name: esp32c3_detector_app
           description: ESP32-C3 APP
@@ -330,7 +305,7 @@ jobs:
 
           cat << 'EOF' > lib/services/permission_service.dart
           import 'dart:io'; import 'package:permission_handler/permission_handler.dart';
-          class PermissionService { static Future<bool> requestBlePermissions() async { if (!Platform.isAndroid) return true; final s = await [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse].request(); return (s[Permission.bluetoothScan]?.isGranted ?? false) || (s[Permission.bluetoothConnect]?.isGranted ?? false); } }
+          class PermissionService { static Future<bool> requestBlePermissions() async { if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) return true; if (!Platform.isAndroid) return true; final s = await [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse].request(); return (s[Permission.bluetoothScan]?.isGranted ?? false) || (s[Permission.bluetoothConnect]?.isGranted ?? false); } }
           EOF
 
           cat << 'EOF' > lib/services/ble_service.dart
