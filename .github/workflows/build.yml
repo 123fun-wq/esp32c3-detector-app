@@ -248,14 +248,14 @@ jobs:
       - name: Generate Project
         run: flutter create . --platforms=windows --project-name esp32c3_detector_app
       
-      # 【终极修复】使用 Python 写文件，无视 Windows 和 Linux 的语法差异！
-      - name: Write Code Files via Python
-        shell: python
+      # 【终极修复】使用 Windows 原生 PowerShell 的 Here-String 写文件！
+      - name: Write Code Files via PowerShell
+        shell: pwsh
         run: |
-          import os
+          New-Item -ItemType Directory -Force -Path "lib/models", "lib/services", "lib/providers", "lib/screens" | Out-Null
           
-          files = {
-            "pubspec.yaml": """name: esp32c3_detector_app
+          $pubspec = @'
+          name: esp32c3_detector_app
           description: ESP32-C3 APP
           publish_to: 'none'
           version: 1.0.0+1
@@ -278,8 +278,12 @@ jobs:
             intl: ^0.19.0
             permission_handler: ^11.3.1
           flutter:
-            uses-material-design: true""",
-            "lib/main.dart": """import 'package:flutter/material.dart';
+            uses-material-design: true
+          '@
+          Set-Content -Path "pubspec.yaml" -Value $pubspec -Encoding utf8
+
+          $main = @'
+          import 'package:flutter/material.dart';
           import 'package:provider/provider.dart';
           import 'app.dart';
           import 'providers/app_state.dart';
@@ -288,8 +292,12 @@ jobs:
             final appState = AppState();
             await appState.init();
             runApp(ChangeNotifierProvider.value(value: appState, child: const Esp32DetectorApp()));
-          }""",
-            "lib/app.dart": """import 'package:flutter/material.dart';
+          }
+          '@
+          Set-Content -Path "lib/main.dart" -Value $main -Encoding utf8
+
+          $app = @'
+          import 'package:flutter/material.dart';
           import 'screens/home_screen.dart';
           class Esp32DetectorApp extends StatelessWidget {
             const Esp32DetectorApp({super.key});
@@ -297,22 +305,38 @@ jobs:
             Widget build(BuildContext context) {
               return MaterialApp(title: 'ESP32-C3', theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true), home: const HomeScreen());
             }
-          }""",
-            "lib/models/record.dart": """class Record {
+          }
+          '@
+          Set-Content -Path "lib/app.dart" -Value $app -Encoding utf8
+
+          $record = @'
+          class Record {
             final DateTime ts; final int ch; final double v; final String u; final String st;
             Record({required this.ts, required this.ch, required this.v, required this.u, required this.st});
             factory Record.fromJson(Map<String, dynamic> j) => Record(ts: DateTime.fromMillisecondsSinceEpoch(((j['ts'] as num?)?.toInt() ?? 0) * 1000), ch: (j['ch'] as num?)?.toInt() ?? 0, v: (j['v'] as num?)?.toDouble() ?? 0, u: j['u'] as String? ?? '', st: j['st'] as String? ?? 'OK');
             Map<String, dynamic> toDbMap() => {'ts': ts.millisecondsSinceEpoch, 'ch': ch, 'v': v, 'u': u, 'st': st};
             factory Record.fromDbMap(Map<String, dynamic> m) => Record(ts: DateTime.fromMillisecondsSinceEpoch(m['ts'] as int), ch: m['ch'] as int, v: (m['v'] as num).toDouble(), u: m['u'] as String, st: m['st'] as String);
-          }""",
-            "lib/models/device_command.dart": """class DeviceCommand {
+          }
+          '@
+          Set-Content -Path "lib/models/record.dart" -Value $record -Encoding utf8
+
+          $device_command = @'
+          class DeviceCommand {
             final String cmd; final int? ch; final int? val;
             const DeviceCommand({required this.cmd, this.ch, this.val});
             Map<String, dynamic> toJson() => {'cmd': cmd, if (ch != null) 'ch': ch, if (val != null) 'val': val};
             factory DeviceCommand.relay(int ch, bool on) => DeviceCommand(cmd: 'relay', ch: ch, val: on ? 1 : 0);
-          }""",
-            "lib/models/connection_state.dart": """enum AppConnectionState { idle, scanning, connecting, connected, disconnected, error }""",
-            "lib/services/permission_service.dart": """import 'dart:io';
+          }
+          '@
+          Set-Content -Path "lib/models/device_command.dart" -Value $device_command -Encoding utf8
+
+          $connection_state = @'
+          enum AppConnectionState { idle, scanning, connecting, connected, disconnected, error }
+          '@
+          Set-Content -Path "lib/models/connection_state.dart" -Value $connection_state -Encoding utf8
+
+          $permission_service = @'
+          import 'dart:io';
           import 'package:permission_handler/permission_handler.dart';
           class PermissionService {
             static Future<bool> requestBlePermissions() async {
@@ -321,8 +345,12 @@ jobs:
               final s = await [Permission.bluetoothScan, Permission.bluetoothConnect, Permission.locationWhenInUse].request();
               return (s[Permission.bluetoothScan]?.isGranted ?? false) || (s[Permission.bluetoothConnect]?.isGranted ?? false);
             }
-          }""",
-            "lib/services/ble_service.dart": """import 'dart:async'; import 'dart:convert';
+          }
+          '@
+          Set-Content -Path "lib/services/permission_service.dart" -Value $permission_service -Encoding utf8
+
+          $ble_service = @'
+          import 'dart:async'; import 'dart:convert';
           import 'package:flutter_blue_plus/flutter_blue_plus.dart';
           import '../models/record.dart';
           class BleService {
@@ -341,8 +369,12 @@ jobs:
                 try { _recCtrl.add(Record.fromJson(jsonDecode(utf8.decode(data)))); } catch (_) {}
               });
             }
-          }""",
-            "lib/services/db_service.dart": """import 'dart:io';
+          }
+          '@
+          Set-Content -Path "lib/services/ble_service.dart" -Value $ble_service -Encoding utf8
+
+          $db_service = @'
+          import 'dart:io';
           import 'package:sqflite/sqflite.dart';
           import 'package:sqflite_common_ffi/sqflite_ffi.dart';
           import 'package:path/path.dart';
@@ -362,16 +394,24 @@ jobs:
             static Future<List<Record>> queryAll() async => (await (await db).query('records', orderBy: 'ts DESC')).map(Record.fromDbMap).toList();
             static Future<int> count() async => Sqflite.firstIntValue(await (await db).rawQuery('SELECT COUNT(*) FROM records')) ?? 0;
             static Future<void> clear() async => (await db).delete('records');
-          }""",
-            "lib/services/export_service.dart": """import 'package:pdf/pdf.dart'; import 'package:pdf/widgets.dart' as pw; import 'package:printing/printing.dart'; import '../models/record.dart';
+          }
+          '@
+          Set-Content -Path "lib/services/db_service.dart" -Value $db_service -Encoding utf8
+
+          $export_service = @'
+          import 'package:pdf/pdf.dart'; import 'package:pdf/widgets.dart' as pw; import 'package:printing/printing.dart'; import '../models/record.dart';
           class ExportService {
             static Future<void> print(List<Record> records) async {
               final doc = pw.Document();
               doc.addPage(pw.MultiPage(pageFormat: PdfPageFormat.a4, build: (ctx) => [pw.Header(text: '检测记录'), pw.TableHelper.fromTextArray(headers: ['时间', '数值', '单位'], data: records.map((r) => [r.ts.toString(), r.v.toString(), r.u]).toList())]));
               await Printing.layoutPdf(onLayout: (format) async => doc.save());
             }
-          }""",
-            "lib/providers/app_state.dart": """import 'dart:async'; import 'package:flutter/foundation.dart'; import '../models/record.dart'; import '../models/connection_state.dart'; import '../services/ble_service.dart'; import '../services/db_service.dart';
+          }
+          '@
+          Set-Content -Path "lib/services/export_service.dart" -Value $export_service -Encoding utf8
+
+          $app_state = @'
+          import 'dart:async'; import 'package:flutter/foundation.dart'; import '../models/record.dart'; import '../models/connection_state.dart'; import '../services/ble_service.dart'; import '../services/db_service.dart';
           class AppState extends ChangeNotifier {
             final _ble = BleService();
             AppConnectionState state = AppConnectionState.idle;
@@ -385,8 +425,12 @@ jobs:
               try { await _ble.scanAndConnect(); state = AppConnectionState.connected; } catch (_) { state = AppConnectionState.error; }
               notifyListeners();
             }
-          }""",
-            "lib/screens/home_screen.dart": """import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import 'records_screen.dart'; import 'control_screen.dart';
+          }
+          '@
+          Set-Content -Path "lib/providers/app_state.dart" -Value $app_state -Encoding utf8
+
+          $home_screen = @'
+          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import 'records_screen.dart'; import 'control_screen.dart';
           class HomeScreen extends StatefulWidget { const HomeScreen({super.key}); @override State<HomeScreen> createState() => _HomeScreenState(); }
           class _HomeScreenState extends State<HomeScreen> {
             int i = 0;
@@ -397,8 +441,12 @@ jobs:
                 bottomNavigationBar: NavigationBar(selectedIndex: i, onDestinationSelected: (v) => setState(() => i = v), destinations: const [NavigationDestination(icon: Icon(Icons.list), label: '记录'), NavigationDestination(icon: Icon(Icons.tune), label: '控制')]),
               );
             }
-          }""",
-            "lib/screens/records_screen.dart": """import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import '../services/export_service.dart';
+          }
+          '@
+          Set-Content -Path "lib/screens/home_screen.dart" -Value $home_screen -Encoding utf8
+
+          $records_screen = @'
+          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart'; import '../services/export_service.dart';
           class RecordsScreen extends StatelessWidget {
             const RecordsScreen({super.key});
             @override Widget build(BuildContext context) {
@@ -408,20 +456,21 @@ jobs:
                 ElevatedButton(onPressed: () => ExportService.print(s.records), child: const Text('打印/PDF'))
               ]);
             }
-          }""",
-            "lib/screens/control_screen.dart": """import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart';
+          }
+          '@
+          Set-Content -Path "lib/screens/records_screen.dart" -Value $records_screen -Encoding utf8
+
+          $control_screen = @'
+          import 'package:flutter/material.dart'; import 'package:provider/provider.dart'; import '../providers/app_state.dart';
           class ControlScreen extends StatelessWidget {
             const ControlScreen({super.key});
             @override Widget build(BuildContext context) {
               final s = context.watch<AppState>();
               return Center(child: ElevatedButton(onPressed: s.connect, child: Text('连接设备: ${s.state.name}')));
             }
-          }"""
           }
-          for path, content in files.items():
-              os.makedirs(os.path.dirname(path), exist_ok=True)
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(content)
+          '@
+          Set-Content -Path "lib/screens/control_screen.dart" -Value $control_screen -Encoding utf8
 
       - name: Install dependencies
         run: flutter pub get
